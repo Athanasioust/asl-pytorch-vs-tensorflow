@@ -1,0 +1,24 @@
+# Install with:  pip install -r requirements.txt
+# torch/torchvision are pulled from the CUDA 12.1 index below.
+# TensorFlow GPU works on Linux/WSL2 only; on native Windows it runs CPU-only.
+# See docs/SETUP.md for full environment notes (CUDA wiring, gotchas).
+
+--extra-index-url https://download.pytorch.org/whl/cu121
+
+torch==2.2.1+cu121
+torchvision==0.17.1+cu121
+tensorflow==2.15.0
+
+# Pinned so mediapipe's jax stays compatible with TF 2.15's ml_dtypes
+jax==0.4.20
+jaxlib==0.4.20
+ml_dtypes==0.2.0
+
+opencv-python==4.9.0.80
+mediapipe==0.10.11
+numpy==1.26.4
+Pillow==10.3.0
+pynvml==11.5.0
+scikit-learn==1.4.2
+matplotlib==3.8.4
+tqdm==4.66.2

@@ -1,0 +1,37 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.Python
+build/
+dist/
+
+# ---- Virtual environments ----
+venv/
+.venv/
+env/
+
+# ---- Trained model weights (regenerate via training, or download) ----
+models/weights/*.pt
+models/weights/*.h5
+models/weights/*.keras
+models/weights/class_names.json
+!models/weights/.gitkeep
+
+# ---- Dataset (download from Kaggle, see README) ----
+data/asl_dataset/asl_alphabet_train/*
+data/asl_dataset/asl_alphabet_test/*
+!data/asl_dataset/asl_alphabet_train/.gitkeep
+!data/asl_dataset/asl_alphabet_test/.gitkeep
+
+# ---- Local setup/scratch helpers & logs (machine-specific) ----
+/_*.sh
+/_*.py
+/_*.log
+/run_demo.bat
+
+# ---- OS / IDE ----
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
