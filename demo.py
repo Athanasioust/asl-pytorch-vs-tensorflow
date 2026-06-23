@@ -7,6 +7,8 @@ import os
 import pynvml
 import sys
 
+from models.landmark_utils import normalize_landmarks, landmarks_from_mediapipe
+
 # Load class names
 CLASS_NAMES_PATH = "models/weights/class_names.json"
 PYTORCH_WEIGHTS = "models/weights/pytorch_asl.pt"
@@ -130,12 +132,8 @@ def draw_bottom_bar(canvas, fps, used_mb, total_mb, gpu_util):
     cv2.putText(canvas, "Press Q to quit", (TOTAL_W - 200, y + 50), FONT, 0.6, COLOR_GRAY, 1)
 
 
-def crop_hand_region(frame, hand_landmarks, padding=0.2):
-    """
-    Given MediaPipe hand landmarks on the original frame,
-    return a 64x64 grayscale crop of the bounding box around the hand.
-    Returns None if crop is invalid.
-    """
+def hand_bbox(frame, hand_landmarks, padding=0.2):
+    """Padded pixel bounding box around the hand, for drawing only."""
     h, w = frame.shape[:2]
     x_coords = [lm.x for lm in hand_landmarks.landmark]
     y_coords = [lm.y for lm in hand_landmarks.landmark]
@@ -146,15 +144,8 @@ def crop_hand_region(frame, hand_landmarks, padding=0.2):
     y_max = min(h, int((max(y_coords) + padding) * h))
 
     if x_max <= x_min or y_max <= y_min:
-        return None, None
-
-    crop = frame[y_min:y_max, x_min:x_max]
-    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-    gray_64 = cv2.resize(gray, (64, 64))
-
-    # Also return the bounding box for drawing
-    bbox = (x_min, y_min, x_max, y_max)
-    return gray_64, bbox
+        return None
+    return (x_min, y_min, x_max, y_max)
 
 
 # Main loop
@@ -193,22 +184,23 @@ while True:
     hand_detected = False
     if results.multi_hand_landmarks:
         hand_landmarks = results.multi_hand_landmarks[0]
-        crop_gray, bbox = crop_hand_region(frame, hand_landmarks)
+        hand_detected = True
 
-        if crop_gray is not None:
-            hand_detected = True
+        # Same normalization used to build the training set -> consistent input.
+        landmark_vec = normalize_landmarks(landmarks_from_mediapipe(hand_landmarks))
 
-            # Draw bounding box on frame (shown in both panels)
-            if bbox:
-                x_min, y_min, x_max, y_max = bbox
-                cv2.rectangle(frame, (x_min, y_min), (x_max, y_max), COLOR_WHITE, 2)
+        # Draw bounding box on frame (shown in both panels)
+        bbox = hand_bbox(frame, hand_landmarks)
+        if bbox:
+            x_min, y_min, x_max, y_max = bbox
+            cv2.rectangle(frame, (x_min, y_min), (x_max, y_max), COLOR_WHITE, 2)
 
-            # Draw landmarks
-            mp_drawing.draw_landmarks(frame, hand_landmarks, mp_hands.HAND_CONNECTIONS)
+        # Draw landmarks
+        mp_drawing.draw_landmarks(frame, hand_landmarks, mp_hands.HAND_CONNECTIONS)
 
-            # Run both inferences
-            pt_pred, pt_conf, pt_lat = pt_model.predict(crop_gray)
-            tf_pred, tf_conf, tf_lat = tf_model.predict(crop_gray)
+        # Run both inferences on the identical landmark vector
+        pt_pred, pt_conf, pt_lat = pt_model.predict(landmark_vec)
+        tf_pred, tf_conf, tf_lat = tf_model.predict(landmark_vec)
 
     # Draw both panels with same webcam frame
     draw_panel(canvas, 0, "PyTorch (CUDA)", COLOR_PYTORCH,

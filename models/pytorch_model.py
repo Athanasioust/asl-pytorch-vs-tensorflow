@@ -1,46 +1,31 @@
-import torch
 import torch.nn as nn
+
+from models.landmark_utils import NUM_FEATURES
 
 
 class ASLNet(nn.Module):
-    def __init__(self, num_classes=29):
+    """Small MLP that classifies a normalized 63-D hand-landmark vector.
+
+    Replaces the old 64x64 grayscale CNN. Working on landmark geometry instead
+    of raw pixels makes the model tiny (~50 KB), sub-millisecond to run, and far
+    more robust to background/lighting/camera differences.
+    """
+
+    def __init__(self, num_classes=29, in_features=NUM_FEATURES):
         super(ASLNet, self).__init__()
-
-        self.features = nn.Sequential(
-            # Block 1
-            nn.Conv2d(1, 32, kernel_size=3, padding=1),
-            nn.BatchNorm2d(32),
+        self.net = nn.Sequential(
+            nn.Linear(in_features, 256),
+            nn.BatchNorm1d(256),
             nn.ReLU(inplace=True),
-            nn.MaxPool2d(2, 2),
+            nn.Dropout(0.3),
 
-            # Block 2
-            nn.Conv2d(32, 64, kernel_size=3, padding=1),
-            nn.BatchNorm2d(64),
+            nn.Linear(256, 128),
+            nn.BatchNorm1d(128),
             nn.ReLU(inplace=True),
-            nn.MaxPool2d(2, 2),
+            nn.Dropout(0.3),
 
-            # Block 3
-            nn.Conv2d(64, 128, kernel_size=3, padding=1),
-            nn.BatchNorm2d(128),
-            nn.ReLU(inplace=True),
-            nn.MaxPool2d(2, 2),
-
-            # Block 4
-            nn.Conv2d(128, 256, kernel_size=3, padding=1),
-            nn.BatchNorm2d(256),
-            nn.ReLU(inplace=True),
-            nn.MaxPool2d(2, 2),
-        )
-
-        self.classifier = nn.Sequential(
-            nn.Flatten(),
-            nn.Linear(256 * 4 * 4, 512),
-            nn.ReLU(inplace=True),
-            nn.Dropout(0.5),
-            nn.Linear(512, num_classes),
+            nn.Linear(128, num_classes),
         )
 
     def forward(self, x):
-        x = self.features(x)
-        x = self.classifier(x)
-        return x
+        return self.net(x)

@@ -1,6 +1,6 @@
 # ASL Benchmark: PyTorch vs TensorFlow
 
-Real-time **American Sign Language** alphabet recognition that runs the **same CNN
+Real-time **American Sign Language** alphabet recognition that runs the **same model
 architecture** in **PyTorch** and **TensorFlow/Keras** side by side, comparing their
 predictions, confidence, and inference latency live from your webcam.
 
@@ -9,9 +9,10 @@ predictions, confidence, and inference latency live from your webcam.
 ![TensorFlow](https://img.shields.io/badge/TensorFlow-2.15.0-FF6F00)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-MediaPipe detects and crops the hand from each webcam frame, the crop is preprocessed
-identically for both frameworks (64×64 grayscale, normalized to [-1, 1]), and both
-models classify it every frame. The result is a single split-screen window:
+MediaPipe extracts the **21 hand landmarks** from each webcam frame, those landmarks are
+normalized identically for both frameworks (centered on the wrist, scaled by hand size),
+and both models classify the resulting 63-number vector every frame. The result is a
+single split-screen window:
 
 ```
 +-------------------------------+-------------------------------+
@@ -22,7 +23,7 @@ models classify it every frame. The result is a single split-screen window:
 |                               |                               |
 |  Prediction: A                |  Prediction: A                |
 |  [#########----] 98.7%        |  [#########----] 99.1%        |
-|  Latency: 1.8 ms              |  Latency: 56 ms               |
+|  Latency: 0.6 ms              |  Latency: 56 ms               |
 +-------------------------------+-------------------------------+
 |  FPS: 28.4    VRAM: 1927/12288 MB    GPU Util: 9%   [Q] quit  |
 +-------------------------------+-------------------------------+
@@ -30,39 +31,207 @@ models classify it every frame. The result is a single split-screen window:
 
 ---
 
-## Results
+## Why landmarks, not raw pixels?
 
-Both models were trained for 20 epochs on the [ASL Alphabet dataset](https://www.kaggle.com/datasets/grassknoted/asl-alphabet)
-(87,000 images, 29 classes) on an **NVIDIA RTX 3060**.
+An earlier version of this project fed a **64×64 grayscale crop of the hand** into a CNN
+trained on the Kaggle ASL Alphabet images. It scored ~99% on that dataset's own test
+split but was nearly useless on a real webcam: a pixel CNN memorizes the *appearance* of
+its training set (that specific background, lighting, skin tone, and hand size), so any
+change in camera, room, or angle breaks it.
 
-| Framework  | Best Val Acc | Test Acc (28 imgs) | Single-image latency* |
-|------------|:------------:|:------------------:|:---------------------:|
-| PyTorch    |   **99.90%** |     **100%**       |   ~1.7 ms (GPU)       |
-| TensorFlow |   **99.96%** |     **100%**       |   ~56 ms (GPU)        |
+This version classifies the **hand geometry** instead. MediaPipe already locates 21
+landmarks; after normalization they are invariant to:
 
-\* *The latency gap is dominated by per-call dispatch overhead in TensorFlow's
-`model.predict()` on single samples, not raw compute — PyTorch's direct forward pass is
-far leaner for one-at-a-time inference. It is an honest artifact of the inference code,
-not a statement that "TF is 30× slower."*
+- **background** (it isn't in the input at all),
+- **lighting and skin tone** (only coordinates matter),
+- **position in frame** (wrist is recentered to the origin),
+- **distance from camera** (scaled by hand span).
+
+Training adds small landmark-space augmentation (in-plane rotation, jitter, left/right
+mirror) so it also tolerates hand tilt and either hand. The model shrinks from tens of MB
+to ~50 KB and runs in well under a millisecond.
+
+> **Note on J and Z:** these two letters are *motions*, not static poses. Any
+> single-frame classifier (including the old one) can only guess at them from a still
+> hand shape. Treat them as a known limitation.
 
 ---
 
 ## Architecture
 
-Both frameworks implement the **identical** 4-block CNN:
+Both frameworks implement the **identical** MLP over the normalized landmark vector:
 
 ```
-Input: 64×64×1 (grayscale, normalized to [-1, 1])
+Input: 63 floats  (21 landmarks × x, y, z, normalized)
 
-[Conv3x3 32  -> BatchNorm -> ReLU -> MaxPool2]   ->  32 × 32 × 32
-[Conv3x3 64  -> BatchNorm -> ReLU -> MaxPool2]   ->  64 × 16 × 16
-[Conv3x3 128 -> BatchNorm -> ReLU -> MaxPool2]   -> 128 ×  8 ×  8
-[Conv3x3 256 -> BatchNorm -> ReLU -> MaxPool2]   -> 256 ×  4 ×  4
-
-Flatten -> Dense(512) -> ReLU -> Dropout(0.5) -> Dense(29)
+Dense(256) -> BatchNorm -> ReLU -> Dropout(0.3)
+Dense(128) -> BatchNorm -> ReLU -> Dropout(0.3)
+Dense(num_classes)
 ```
 
-29 classes: `A`–`Z`, plus `space`, `del`, `nothing`.
+28 classes: `A`–`Z`, plus `del` and `space`. (The dataset's `nothing` class is
+dropped — "no hand" is handled by the demo, which simply shows *"No hand detected"*
+when MediaPipe finds no hand, so the classifier never needs that label.)
+
+---
+
+## Results
+
+Trained for 40 epochs on **66,270 hand-landmark samples** extracted from the Kaggle ASL
+Alphabet images (20,728 images were skipped because MediaPipe found no hand in them).
+
+| Framework  | Best Val Acc | Per-sample latency* |
+|------------|:------------:|:-------------------:|
+| PyTorch    |   **98.85%** |   ~3 ms (CUDA)      |
+| TensorFlow |   **98.88%** |   ~62 ms (CPU)      |
+
+\* *Measured on this machine: PyTorch on the GPU, TensorFlow on CPU (TF has no native-Windows
+GPU support). The gap is GPU-vs-CPU **plus** TF's well-known per-call `model.predict()`
+dispatch overhead on single samples — not a statement that "TF is 20× slower" at real
+compute.*
+
+Validation accuracy is on a held-out 20% split of the **same** landmark distribution, so
+treat it as a sanity check, not a webcam guarantee. The real win over the old pixel CNN is
+out-of-distribution robustness: because the input is normalized geometry (not appearance),
+and training augments it with rotation/jitter/mirroring, it holds up far better on a
+different camera, room, and hand than the old model did.
+
+---
+
+## Reproduce it from scratch
+
+Anyone with a webcam can rebuild this end to end in well under two hours (most of which is
+unattended landmark extraction). A CUDA GPU is **optional** — it speeds up training and
+powers the live GPU readout, but the landmark MLP trains and runs fine on CPU.
+
+### Prerequisites
+
+- **Python 3.11** — the pinned stack has no wheels for 3.12+. Check with `python --version`.
+- **git**, and a free **[Kaggle](https://www.kaggle.com) account** (to get the dataset).
+- **~2 GB** free disk (the dataset is ~1 GB zipped, ~1.5 GB extracted).
+- *(Optional)* an NVIDIA GPU + recent driver (CUDA 12.x). For **TensorFlow GPU you need
+  Linux or WSL2** — Google dropped native-Windows GPU support after TF 2.10. On native
+  Windows, PyTorch uses the GPU and TensorFlow falls back to CPU (perfectly fine here).
+
+### 1. Clone the project
+
+```bash
+git clone https://github.com/<your-username>/asl-pytorch-vs-tensorflow.git
+cd asl-pytorch-vs-tensorflow
+```
+
+### 2. Create and activate a virtual environment
+
+```powershell
+# Windows (PowerShell)
+py -3.11 -m venv venv
+venv\Scripts\Activate.ps1
+```
+
+```bash
+# Linux / macOS / WSL2
+python3.11 -m venv venv
+source venv/bin/activate
+```
+
+Everything below assumes this venv is **active**, so `python` resolves to the venv's
+interpreter. If a command later fails with `ModuleNotFoundError: No module named 'cv2'`,
+you're running the wrong Python — re-activate the venv (or call `venv\Scripts\python.exe`
+explicitly).
+
+### 3. Install dependencies
+
+```bash
+pip install -r requirements.txt
+```
+
+This also pins `jax`/`jaxlib`/`ml_dtypes` so MediaPipe and TensorFlow 2.15 coexist. See
+[docs/SETUP.md](docs/SETUP.md) for GPU wiring on WSL2 and the `tensorflow[and-cuda]`
+TensorRT pitfall.
+
+### 4. Download the dataset
+
+Get the [ASL Alphabet](https://www.kaggle.com/datasets/grassknoted/asl-alphabet) dataset
+(87,000 images, 29 classes). Easiest via the Kaggle CLI:
+
+```bash
+pip install kaggle
+# Put your kaggle.json token in ~/.kaggle/  (Kaggle -> Settings -> API -> Create New Token)
+kaggle datasets download -d grassknoted/asl-alphabet -p data/asl_dataset --unzip
+```
+
+…or download the zip from the website and extract it into `data/asl_dataset/`.
+
+**⚠️ Gotcha:** the archive is **double-nested** (`asl_alphabet_train/asl_alphabet_train/…`).
+Flatten it so the class folders sit directly under `asl_alphabet_train/`:
+
+```powershell
+# Windows (PowerShell)
+Move-Item data\asl_dataset\asl_alphabet_train\asl_alphabet_train\* data\asl_dataset\asl_alphabet_train\ -Force
+Remove-Item data\asl_dataset\asl_alphabet_train\asl_alphabet_train
+Move-Item data\asl_dataset\asl_alphabet_test\asl_alphabet_test\*   data\asl_dataset\asl_alphabet_test\  -Force
+Remove-Item data\asl_dataset\asl_alphabet_test\asl_alphabet_test
+```
+
+```bash
+# Linux / macOS / WSL2
+mv data/asl_dataset/asl_alphabet_train/asl_alphabet_train/* data/asl_dataset/asl_alphabet_train/
+mv data/asl_dataset/asl_alphabet_test/asl_alphabet_test/*   data/asl_dataset/asl_alphabet_test/
+rmdir data/asl_dataset/asl_alphabet_train/asl_alphabet_train data/asl_dataset/asl_alphabet_test/asl_alphabet_test
+```
+
+The final layout must be:
+
+```
+data/asl_dataset/asl_alphabet_train/<A..Z, del, nothing, space>/*.jpg
+data/asl_dataset/asl_alphabet_test/*_test.jpg
+```
+
+### 5. Extract hand landmarks (one-time, the slow step)
+
+```bash
+python data/extract_landmarks.py
+```
+
+Runs MediaPipe over all 87,000 images and writes `data/landmarks/train.npz` plus
+`models/weights/class_names.json`. **Expect ~45–60 minutes** — it's CPU-bound (~25 img/s)
+and unattended. Images with no detectable hand are skipped and counted, and the `nothing`
+class is dropped on purpose. You should finish with **~66,000 samples across 28 classes**.
+
+### 6. Train both models
+
+```bash
+python train/train_pytorch.py    # -> models/weights/pytorch_asl.pt
+python train/train_tf.py         # -> models/weights/tf_asl.h5
+```
+
+Fast — it's an MLP over 63 numbers, roughly **2–5 minutes each**. Expect **~98–99%
+validation accuracy** for both. (Training accuracy reads slightly *lower* than validation
+because augmentation is applied only to the training set — that's expected and healthy.)
+
+### 7. Run the live demo
+
+```bash
+python demo.py
+```
+
+A split-screen window opens; sign a letter and both frameworks predict it every frame with
+confidence and latency. Press **Q** to quit.
+
+> **Tip:** hold each sign steady and roughly upright at first; once it's tracking well, try
+> different angles and distances — the landmark normalization is designed to handle them.
+
+---
+
+## Troubleshooting
+
+| Symptom | Cause / fix |
+|---|---|
+| `ModuleNotFoundError: No module named 'cv2'` (or `torch`/`tensorflow`) | You're running a Python without the deps. Activate the venv, or run `venv\Scripts\python.exe demo.py`. |
+| `extract_landmarks.py`: "No class folders found" | The dataset isn't flattened — see the double-nesting gotcha in step 4. |
+| A class keeps very few samples | MediaPipe couldn't find a hand in many of its images (common for fist-like signs such as `M`, `N`). Still fine for training. |
+| `train_*.py`: `train.npz not found` | Run step 5 first. |
+| TensorFlow prints `GPU: []` on Windows | Expected — TF GPU needs Linux/WSL2. PyTorch still uses the GPU. |
 
 ---
 
@@ -71,97 +240,39 @@ Flatten -> Dense(512) -> ReLU -> Dropout(0.5) -> Dense(29)
 ```
 asl-pytorch-vs-tensorflow/
 ├── data/
-│   └── asl_dataset/              # Kaggle ASL Alphabet dataset (not committed)
-│       ├── asl_alphabet_train/   # 29 class folders, 3000 imgs each
-│       └── asl_alphabet_test/
+│   ├── asl_dataset/               # Kaggle ASL Alphabet dataset (not committed)
+│   │   ├── asl_alphabet_train/    # 29 class folders, 3000 imgs each
+│   │   └── asl_alphabet_test/
+│   ├── landmarks/                 # extracted landmark dataset (generated, not committed)
+│   └── extract_landmarks.py       # images -> normalized landmark .npz
 ├── models/
-│   ├── pytorch_model.py          # ASLNet (PyTorch)
-│   ├── tf_model.py               # build_asl_model (Keras)
-│   └── weights/                  # trained weights (not committed)
+│   ├── landmark_utils.py          # shared normalization (train == inference)
+│   ├── pytorch_model.py           # ASLNet (PyTorch MLP)
+│   ├── tf_model.py                # build_asl_model (Keras MLP)
+│   └── weights/                   # trained weights (not committed)
 ├── train/
 │   ├── train_pytorch.py
 │   └── train_tf.py
 ├── inference/
-│   ├── pytorch_infer.py          # PyTorchInference
-│   └── tf_infer.py               # TensorFlowInference
-├── demo.py                       # webcam + MediaPipe + split-screen UI
+│   ├── pytorch_infer.py           # PyTorchInference
+│   └── tf_infer.py                # TensorFlowInference
+├── demo.py                        # webcam + MediaPipe + split-screen UI
 ├── requirements.txt
 └── README.md
 ```
 
 ---
 
-## Setup
-
-### Prerequisites
-- NVIDIA GPU + recent driver (CUDA 12.x). Trained/tested on an RTX 3060.
-- **Python 3.11** (the pinned stack does not have wheels for 3.12+).
-
-> **Note on GPU support:** TensorFlow only supports the **GPU on Linux / WSL2** — Google
-> dropped native-Windows GPU support after TF 2.10. So:
-> - **Train** (both frameworks on CUDA) → use **Linux or WSL2**.
-> - **Run the demo** → Linux/WSL2 (both on GPU) *or* native Windows (PyTorch on GPU,
->   TensorFlow on CPU — fine for this tiny model).
-
-### 1. Install dependencies
-
-```bash
-# PyTorch + torchvision from the CUDA 12.1 index
-pip install torch==2.2.1 torchvision==0.17.1 --index-url https://download.pytorch.org/whl/cu121
-
-# TensorFlow 2.15 (GPU on Linux/WSL2, CPU on Windows)
-pip install tensorflow==2.15.0
-
-# Everything else
-pip install opencv-python==4.9.0.80 mediapipe==0.10.11 numpy==1.26.4 \
-            Pillow==10.3.0 pynvml==11.5.0 scikit-learn==1.4.2 \
-            matplotlib==3.8.4 tqdm==4.66.2
-
-# mediapipe pulls a newer jax that conflicts with TF 2.15's ml_dtypes — pin them:
-pip install jax==0.4.20 jaxlib==0.4.20 ml_dtypes==0.2.0
-```
-
-See [docs/SETUP.md](docs/SETUP.md) for the full reproducible environment notes
-(WSL2 CUDA wiring, the `tensorflow[and-cuda]` tensorrt pitfall, etc.).
-
-### 2. Get the dataset
-
-Download [ASL Alphabet](https://www.kaggle.com/datasets/grassknoted/asl-alphabet) and
-extract so the layout is:
-
-```
-data/asl_dataset/asl_alphabet_train/<A..Z, del, nothing, space>/*.jpg
-data/asl_dataset/asl_alphabet_test/*.jpg
-```
-
-### 3. Train both models (run from the project root)
-
-```bash
-python train/train_pytorch.py     # -> models/weights/pytorch_asl.pt
-python train/train_tf.py          # -> models/weights/tf_asl.h5
-```
-
-Both also write `models/weights/class_names.json` — the shared label map used at inference.
-
-### 4. Run the live demo
-
-```bash
-python demo.py
-```
-
-Point your hand at the webcam and sign letters. Press **Q** to quit.
-
----
-
 ## How it works
 
 1. **Capture** a webcam frame (OpenCV), mirror it.
-2. **Detect** the hand with MediaPipe Hands; compute a padded bounding box.
-3. **Crop + preprocess** to 64×64 grayscale, normalized to [-1, 1] — identical for both.
+2. **Detect** the hand with MediaPipe Hands; read its 21 landmarks.
+3. **Normalize** the landmarks to a 63-number vector — identical to the training pipeline
+   (`models/landmark_utils.py`), so live input matches what the models were trained on.
 4. **Infer** with both models every frame; collect prediction, confidence, latency.
 5. **Render** the split-screen UI with both results plus FPS / VRAM / GPU-util (pynvml).
 
-The same crop is fed to both frameworks, so the comparison is apples-to-apples.
+The same landmark vector is fed to both frameworks, so the comparison is apples-to-apples.
 
 ---
 

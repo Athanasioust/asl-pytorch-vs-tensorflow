@@ -1,109 +1,105 @@
 import os
 import sys
+import json
+
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import tensorflow as tf
 import numpy as np
-import json
+import tensorflow as tf
+
 from models.tf_model import build_asl_model
+from models.landmark_utils import NUM_FEATURES, augment_landmarks
 
 # Config
-DATA_DIR = "data/asl_dataset/asl_alphabet_train"
+LANDMARKS_NPZ = "data/landmarks/train.npz"
+CLASS_NAMES_PATH = "models/weights/class_names.json"
 WEIGHTS_PATH = "models/weights/tf_asl.h5"
-BATCH_SIZE = 64
-EPOCHS = 20
+BATCH_SIZE = 128
+EPOCHS = 40
 LR = 0.001
-IMG_SIZE = 64
-NUM_CLASSES = 29
+VAL_SPLIT = 0.2
+SEED = 42
 
 # GPU setup - limit memory growth
 gpus = tf.config.list_physical_devices('GPU')
-if gpus:
-    for gpu in gpus:
-        tf.config.experimental.set_memory_growth(gpu, True)
+for gpu in gpus:
+    tf.config.experimental.set_memory_growth(gpu, True)
 print(f"GPUs available: {gpus}")
 
-# Data pipeline using tf.keras preprocessing
-# Convert to grayscale, resize, normalize
-def preprocess(image, label):
-    image = tf.image.rgb_to_grayscale(image)
-    image = tf.image.resize(image, [IMG_SIZE, IMG_SIZE])
-    image = tf.cast(image, tf.float32) / 255.0
-    image = (image - 0.5) / 0.5  # normalize to [-1, 1]
-    return image, label
+_rng = np.random.default_rng(SEED)
 
-def augment(image, label):
-    image = tf.image.random_flip_left_right(image)
-    image = tf.image.random_brightness(image, max_delta=0.2)
-    image = tf.image.random_contrast(image, lower=0.8, upper=1.2)
-    return image, label
 
-# Load dataset
-train_ds_raw = tf.keras.utils.image_dataset_from_directory(
-    DATA_DIR,
-    validation_split=0.2,
-    subset="training",
-    seed=42,
-    image_size=(IMG_SIZE, IMG_SIZE),
-    batch_size=BATCH_SIZE,
-    color_mode="rgb",
-)
+def main():
+    if not os.path.exists(LANDMARKS_NPZ):
+        sys.exit(
+            f"'{LANDMARKS_NPZ}' not found. Run `python data/extract_landmarks.py` first."
+        )
 
-val_ds_raw = tf.keras.utils.image_dataset_from_directory(
-    DATA_DIR,
-    validation_split=0.2,
-    subset="validation",
-    seed=42,
-    image_size=(IMG_SIZE, IMG_SIZE),
-    batch_size=BATCH_SIZE,
-    color_mode="rgb",
-)
+    data = np.load(LANDMARKS_NPZ)
+    X, y = data["X"].astype(np.float32), data["y"].astype(np.int64)
 
-CLASS_NAMES = train_ds_raw.class_names
-print(f"Classes ({len(CLASS_NAMES)}): {CLASS_NAMES}")
+    with open(CLASS_NAMES_PATH) as f:
+        class_names = json.load(f)
+    num_classes = len(class_names)
+    print(f"Loaded {len(X)} samples, {num_classes} classes: {class_names}")
 
-# Apply preprocessing
-AUTOTUNE = tf.data.AUTOTUNE
-train_ds = train_ds_raw.map(preprocess, num_parallel_calls=AUTOTUNE)
-train_ds = train_ds.map(augment, num_parallel_calls=AUTOTUNE)
-train_ds = train_ds.cache().prefetch(AUTOTUNE)
+    rng = np.random.default_rng(SEED)
+    idx = rng.permutation(len(X))
+    n_val = int(VAL_SPLIT * len(X))
+    val_idx, train_idx = idx[:n_val], idx[n_val:]
+    X_train, y_train = X[train_idx], y[train_idx]
+    X_val, y_val = X[val_idx], y[val_idx]
 
-val_ds = val_ds_raw.map(preprocess, num_parallel_calls=AUTOTUNE)
-val_ds = val_ds.cache().prefetch(AUTOTUNE)
+    def _aug_batch(batch):
+        arr = batch.numpy()
+        out = np.stack([augment_landmarks(v, _rng) for v in arr])
+        return out.astype(np.float32)
 
-# Model
-model = build_asl_model(num_classes=NUM_CLASSES, input_shape=(IMG_SIZE, IMG_SIZE, 1))
-model.compile(
-    optimizer=tf.keras.optimizers.Adam(learning_rate=LR),
-    loss='sparse_categorical_crossentropy',
-    metrics=['accuracy']
-)
-model.summary()
+    def aug_map(vecs, labels):
+        vecs = tf.py_function(_aug_batch, [vecs], tf.float32)
+        vecs.set_shape([None, NUM_FEATURES])
+        return vecs, labels
 
-# Callbacks
-os.makedirs("models/weights", exist_ok=True)
-callbacks = [
-    tf.keras.callbacks.ModelCheckpoint(
-        WEIGHTS_PATH, monitor='val_accuracy', save_best_only=True, verbose=1
-    ),
-    tf.keras.callbacks.ReduceLROnPlateau(
-        monitor='val_loss', factor=0.1, patience=5, verbose=1
-    ),
-]
+    AUTOTUNE = tf.data.AUTOTUNE
+    train_ds = (
+        tf.data.Dataset.from_tensor_slices((X_train, y_train))
+        .shuffle(len(X_train), seed=SEED)
+        .batch(BATCH_SIZE)
+        .map(aug_map)
+        .prefetch(AUTOTUNE)
+    )
+    val_ds = (
+        tf.data.Dataset.from_tensor_slices((X_val, y_val))
+        .batch(BATCH_SIZE)
+        .prefetch(AUTOTUNE)
+    )
 
-# Train
-history = model.fit(
-    train_ds,
-    validation_data=val_ds,
-    epochs=EPOCHS,
-    callbacks=callbacks,
-)
+    model = build_asl_model(num_classes=num_classes)
+    model.compile(
+        optimizer=tf.keras.optimizers.Adam(learning_rate=LR),
+        loss='sparse_categorical_crossentropy',
+        metrics=['accuracy'],
+    )
+    model.summary()
 
-print(f"\nTraining complete.")
-print(f"Best Val Acc: {max(history.history['val_accuracy']):.4f}")
-print(f"Weights saved to: {WEIGHTS_PATH}")
+    os.makedirs(os.path.dirname(WEIGHTS_PATH), exist_ok=True)
+    callbacks = [
+        tf.keras.callbacks.ModelCheckpoint(
+            WEIGHTS_PATH, monitor='val_accuracy', save_best_only=True, verbose=1
+        ),
+        tf.keras.callbacks.ReduceLROnPlateau(
+            monitor='val_loss', factor=0.5, patience=4, verbose=1
+        ),
+    ]
 
-# Save class names
-with open("models/weights/class_names.json", "w") as f:
-    json.dump(CLASS_NAMES, f)
-print("Class names saved to models/weights/class_names.json")
+    history = model.fit(
+        train_ds, validation_data=val_ds, epochs=EPOCHS, callbacks=callbacks
+    )
+
+    print("\nTraining complete.")
+    print(f"Best Val Acc: {max(history.history['val_accuracy']):.4f}")
+    print(f"Weights saved to: {WEIGHTS_PATH}")
+
+
+if __name__ == "__main__":
+    main()

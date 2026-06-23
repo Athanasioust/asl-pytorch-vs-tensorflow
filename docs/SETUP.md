@@ -14,6 +14,10 @@ fixes for the issues you'll hit.
 Use **Python 3.11** — the pinned versions (`torch 2.2.1`, `tensorflow 2.15`,
 `mediapipe 0.10.11`, `numpy 1.26.4`) have no wheels for Python 3.12+.
 
+> Since the model is now a tiny landmark MLP (63-input), a **GPU is optional** — both
+> training and the demo are fast on CPU. The CUDA notes below still apply if you *want*
+> GPU and the side-by-side GPU readout.
+
 ---
 
 ## Gotcha 1 — `tensorflow[and-cuda]==2.15.0` won't install
@@ -90,9 +94,7 @@ PyTorch CUDA works on Windows; TensorFlow runs CPU-only (still fast for this tin
 
 ```powershell
 py -3.11 -m venv venv
-venv\Scripts\python -m pip install torch==2.2.1 torchvision==0.17.1 --index-url https://download.pytorch.org/whl/cu121
-venv\Scripts\python -m pip install tensorflow==2.15.0 opencv-python==4.9.0.80 mediapipe==0.10.11 numpy==1.26.4 Pillow==10.3.0 pynvml==11.5.0 scikit-learn==1.4.2 matplotlib==3.8.4 tqdm==4.66.2
-venv\Scripts\python -m pip install jax==0.4.20 jaxlib==0.4.20 ml_dtypes==0.2.0
+venv\Scripts\python -m pip install -r requirements.txt
 venv\Scripts\python demo.py
 ```
 

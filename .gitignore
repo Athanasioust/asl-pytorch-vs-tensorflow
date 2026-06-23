@@ -24,6 +24,9 @@ data/asl_dataset/asl_alphabet_test/*
 !data/asl_dataset/asl_alphabet_train/.gitkeep
 !data/asl_dataset/asl_alphabet_test/.gitkeep
 
+# ---- Extracted landmark dataset (regenerate via data/extract_landmarks.py) ----
+data/landmarks/
+
 # ---- Local setup/scratch helpers & logs (machine-specific) ----
 /_*.sh
 /_*.py
